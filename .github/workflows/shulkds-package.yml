@@ -1,0 +1,33 @@
+name: ShulkDS native import package
+on:
+  push:
+    branches: [shulkds-packaging]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check upstream distribution contracts
+        run: python3 tools/check_distribution.py
+      - name: Package native source for Android import
+        run: python3 tools/package_starling.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: create-shulkds-native-import
+          path: dist/shulkds/*
+          if-no-files-found: error
+      - name: Publish experimental import files
+        if: github.event_name == 'push' && github.ref == 'refs/heads/shulkds-packaging'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="shulkds-import-${GITHUB_SHA:0:8}"
+          gh release create "$tag" dist/shulkds/* --target "$GITHUB_SHA" --prerelease --title "Create native import experiment" --notes "Source-only import archive. Native compilation and ShulkDS compatibility are not verified. See docs/shulkds.md; test on a disposable world."
