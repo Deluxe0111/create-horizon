@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Independent ShulkDS build; based on Starling's MIT native_build.sh staging approach.
+# Only a disposable checkout is transformed. No official APK or signing key is changed.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source="$root/shulkds-source"
+baseline="$root/create-baseline"
+stage="$root/shulkds-stage"
+work="$root/shulkds-work"
+out="$root/out"
+mkdir -p "$work/source" "$work/mods" "$out"
+test "$(git -C "$source" rev-parse HEAD)" = "$SHULKDS_REV"
+test "$(git -C "$baseline" rev-parse HEAD)" = "$CREATE_REV"
+test "$(git -C "$root/mixins-tool" rev-parse HEAD)" = "$MIXINS_REV"
+git -C "$source" archive HEAD | tar -x -C "$work/source"
+find "$work/source" -type l -delete
+printf '%s\n' "$SHULKDS_REV" > "$work/source/.horizon-revision"
+cp -r "$baseline/mixins/create" "$work/mods/create"
+manifest=crates/horizon-android/Cargo.toml
+lib_line='path = "../horizon-client/src/android_lib.rs"'
+grep -qxF "$lib_line" "$work/source/$manifest"
+sed -i 's|^path = "../horizon-client/src/android_lib.rs"$|path = "plan-stub.rs"|' "$work/source/$manifest"
+: > "$work/source/crates/horizon-android/plan-stub.rs"
+lib_attr='#![cfg_attr(not(target_os = "android"), forbid(unsafe_code))]'
+grep -vxF "$lib_attr" "$work/source/crates/horizon-client/src/lib.rs" > "$work/lib.rs"
+cp "$work/lib.rs" "$work/source/crates/horizon-client/src/lib.rs"
+sed -i -E "s|^horizon_revision = \"[0-9a-f]*\"|horizon_revision = \"$SHULKDS_REV\"|" "$work/mods/create/horizon-mixin.toml"
+python3 "$source/packaging/android/native_mod_adapt.py" "$work/source" "$work/mods"
+python3 - "$work" "$out" <<'PY'
+import json, pathlib, sys, tomllib
+work, out = map(pathlib.Path, sys.argv[1:])
+manifest = tomllib.loads((work / "mods/create/horizon-mixin.toml").read_text())
+hooks = {x["name"]: x["version"] for x in json.loads((work / "source/crates/horizon-client/native-hooks.json").read_text())["hooks"]}
+required = {x["hook"]: x["hook_version"] for x in manifest["injection"] if "hook" in x}
+missing = {n: v for n, v in required.items() if hooks.get(n) != v}
+report = {"required": required, "missing_or_mismatched": missing}
+(out / "hooks.json").write_text(json.dumps(report, indent=2))
+if missing:
+    raise SystemExit(f"Unsupported named hooks: {missing}")
+PY
+cargo build --locked --manifest-path "$root/mixins-tool/Cargo.toml" -p horizon-mixins-cli
+cargo fetch --locked --manifest-path "$work/source/Cargo.toml"
+"$root/mixins-tool/target/debug/horizon-mixins" apply --workspace "$work/source" --mods "$work/mods" --out "$stage"
+git -C "$source" show "HEAD:$manifest" > "$stage/$manifest"
+rm -f "$stage/crates/horizon-android/plan-stub.rs"
+export HORIZON_ANDROID_BUILD_COMMIT="$SHULKDS_REV"
+# A separate debug-signed app avoids replacing the official app or its save folder.
+(cd "$stage" && python3 packaging/android/build_apk.py --abi arm64-v8a --profile fast --dev)
+cp "$stage"/target/android/shulkds-dev-*-arm64-v8a.apk "$out/"
+# The older source's content needs to be available to the normal registry loader.
+python3 - "$baseline/content" "$out/create-0.5.0-content.starling" <<'PY'
+import pathlib, sys, zipfile
+root, target = map(pathlib.Path, sys.argv[1:])
+assert (root / "horizon-mod.toml").is_file()
+with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if path.is_file() and (rel.as_posix() == "horizon-mod.toml" or rel.parts[0] in ("assets", "data")):
+            z.write(path, rel.as_posix())
+PY
+(cd "$out" && sha256sum *.apk *.starling > SHA256SUMS.txt)
