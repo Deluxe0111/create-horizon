@@ -39,7 +39,11 @@ if missing:
     raise SystemExit(f"Unsupported named hooks: {missing}")
 PY
 cargo build --locked --manifest-path "$root/mixins-tool/Cargo.toml" -p horizon-mixins-cli
-cargo fetch --locked --manifest-path "$work/source/Cargo.toml"
+# Refresh only the disposable source's dependency lock, preserving existing versions where possible.
+cp "$work/source/Cargo.lock" "$out/upstream-Cargo.lock"
+cargo fetch --manifest-path "$work/source/Cargo.toml"
+cp "$work/source/Cargo.lock" "$out/staged-Cargo.lock"
+cargo fetch --locked --offline --manifest-path "$work/source/Cargo.toml"
 "$root/mixins-tool/target/debug/horizon-mixins" apply --workspace "$work/source" --mods "$work/mods" --out "$stage"
 git -C "$source" show "HEAD:$manifest" > "$stage/$manifest"
 rm -f "$stage/crates/horizon-android/plan-stub.rs"
