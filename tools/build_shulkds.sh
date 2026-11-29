@@ -96,7 +96,22 @@ git -C "$source" show "HEAD:$manifest" > "$stage/$manifest"
 rm -f "$stage/crates/horizon-android/plan-stub.rs"
 export HORIZON_ANDROID_BUILD_COMMIT="$SHULKDS_REV"
 # A separate debug-signed app avoids replacing the official app or its save folder.
-(cd "$stage" && python3 packaging/android/build_apk.py --abi arm64-v8a --profile fast --dev)
+# Upstream ships the normal icon set, but its --dev packager expects a separate set.
+# Reuse the tracked icons rather than changing the app ID or signing configuration.
+icons="$stage/packaging/icons"
+if [ ! -d "$icons/shulkds-dev" ]; then
+  cp -a "$icons/shulkds" "$icons/shulkds-dev"
+fi
+for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+  for icon in ic_launcher.png ic_launcher_foreground.png; do
+    test -s "$icons/shulkds-dev/mipmap-$density/$icon"
+  done
+done
+# Separate native compilation from packaging; retain the compiled library as a
+# diagnostic artifact if a later packaging step fails (not an installable APK).
+(cd "$stage" && python3 packaging/android/build_apk.py --abi arm64-v8a --profile fast --library-only)
+cp "$stage/target/android/libhorizon_android.so" "$out/libhorizon_android.so"
+(cd "$stage" && python3 packaging/android/build_apk.py --abi arm64-v8a --profile fast --dev --no-build)
 cp "$stage"/target/android/shulkds-dev-*-arm64-v8a.apk "$out/"
 # The older source's content needs to be available to the normal registry loader.
 python3 - "$baseline/content" "$out/create-0.5.0-content.starling" <<'PY'
