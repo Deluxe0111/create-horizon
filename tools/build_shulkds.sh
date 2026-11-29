@@ -44,6 +44,8 @@ cp "$work/source/Cargo.lock" "$out/upstream-Cargo.lock"
 cargo fetch --manifest-path "$work/source/Cargo.toml"
 cp "$work/source/Cargo.lock" "$out/staged-Cargo.lock"
 cargo fetch --locked --offline --manifest-path "$work/source/Cargo.toml"
+# Mixins 0.6 expects the named-hook catalog at the workspace root.
+cp "$work/source/crates/horizon-client/native-hooks.json" "$work/source/native-hooks.json"
 "$root/mixins-tool/target/debug/horizon-mixins" apply --workspace "$work/source" --mods "$work/mods" --out "$stage"
 git -C "$source" show "HEAD:$manifest" > "$stage/$manifest"
 rm -f "$stage/crates/horizon-android/plan-stub.rs"
