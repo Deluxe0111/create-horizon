@@ -25,6 +25,27 @@ lib_attr='#![cfg_attr(not(target_os = "android"), forbid(unsafe_code))]'
 grep -vxF "$lib_attr" "$work/source/crates/horizon-client/src/lib.rs" > "$work/lib.rs"
 cp "$work/lib.rs" "$work/source/crates/horizon-client/src/lib.rs"
 sed -i -E "s|^horizon_revision = \"[0-9a-f]*\"|horizon_revision = \"$SHULKDS_REV\"|" "$work/mods/create/horizon-mixin.toml"
+# Route original asset overlays through the shared content loader (startup and reload).
+# The older stage_pack injection cannot wrap ShulkDS's closure-bearing root expression.
+python3 - "$work" <<'PY'
+import pathlib, re, sys, tomllib
+work = pathlib.Path(sys.argv[1])
+manifest = work / "mods/create/horizon-mixin.toml"
+old = manifest.read_text()
+blocks = re.split(r"(?m)(?=^\[\[)", old)
+removed = []
+kept = []
+for block in blocks:
+    match = re.search(r'^id\s*=\s*"(local-assets(?:-reload)?)"', block, re.M)
+    if match:
+        removed.append(match.group(1))
+    else:
+        kept.append(block)
+assert sorted(removed) == ["local-assets", "local-assets-reload"], removed
+manifest.write_text("".join(kept))
+# Confirm no accidental deletion of unrelated injection tables.
+assert len(tomllib.loads(old)["injection"]) - len(tomllib.loads(manifest.read_text())["injection"]) == 2
+PY
 python3 "$source/packaging/android/native_mod_adapt.py" "$work/source" "$work/mods"
 python3 - "$work" "$out" <<'PY'
 import json, pathlib, sys, tomllib
@@ -47,6 +68,30 @@ cargo fetch --locked --offline --manifest-path "$work/source/Cargo.toml"
 # Mixins 0.6 expects the named-hook catalog at the workspace root.
 cp "$work/source/crates/horizon-client/native-hooks.json" "$work/source/native-hooks.json"
 "$root/mixins-tool/target/debug/horizon-mixins" apply --workspace "$work/source" --mods "$work/mods" --out "$stage"
+# Apply the shared resource overlay at a normal Rust function boundary after mixin staging.
+# Preserve the HEAD content-registration injection in the renamed implementation.
+python3 - "$stage" <<'PY'
+import pathlib, re, sys
+stage = pathlib.Path(sys.argv[1])
+path = stage / "crates/horizon-client/src/game/mods.rs"
+text = path.read_text()
+pattern = r"pub\(super\)\s+fn\s+content_root\s*\("
+wrapper = """pub(super) fn content_root(
+    root: &std::path::Path,
+    enabled: &std::collections::BTreeSet<String>,
+    dev: &[std::path::PathBuf],
+    registries: Option<&std::collections::BTreeSet<String>>,
+    on_note: &mut dyn FnMut(ContentNote),
+) -> std::path::PathBuf {
+    let root = content_root_create_inner(root, enabled, dev, registries, on_note);
+    super::create_port::asset_root(root)
+}
+
+fn content_root_create_inner("""
+text, count = re.subn(pattern, lambda _: wrapper, text)
+assert count == 1, "Expected one ShulkDS content_root definition"
+path.write_text(text)
+PY
 git -C "$source" show "HEAD:$manifest" > "$stage/$manifest"
 rm -f "$stage/crates/horizon-android/plan-stub.rs"
 export HORIZON_ANDROID_BUILD_COMMIT="$SHULKDS_REV"
