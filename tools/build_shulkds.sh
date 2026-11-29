@@ -46,6 +46,54 @@ manifest.write_text("".join(kept))
 # Confirm no accidental deletion of unrelated injection tables.
 assert len(tomllib.loads(old)["injection"]) - len(tomllib.loads(manifest.read_text())["injection"]) == 2
 PY
+# Android's shared storage rejects the file-lock operation used by Create.
+# Keep its lock in the app's private directory; content remains in the normal mods folder.
+# New worlds should use the current enabled registry mods rather than the last world's set.
+python3 - "$work" <<'PY'
+import pathlib, sys
+work = pathlib.Path(sys.argv[1])
+def edit(path, old, new):
+    s = path.read_text()
+    assert s.count(old) == 1, (str(path), old, s.count(old))
+    path.write_text(s.replace(old, new, 1))
+assets = work / "mods/create/assets/src/lib.rs"
+edit(assets,
+    'pub fn bundled_content(game_dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {',
+    '''pub fn bundled_content(game_dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    bundled_content_with_lock(game_dir, &game_dir.join(".horizon-cache/create-content"), bytes)
+}
+pub fn bundled_content_with_lock(game_dir: &Path, lock_dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {''')
+edit(assets, 'let cache = game_dir.join(".horizon-cache/create-content");', 'let cache = lock_dir;')
+runtime = work / "mods/create/runtime.rs"
+edit(runtime, '''create_assets::bundled_content(
+            &Game::game_dir(),
+            horizon_client::native_data!''', '''create_assets::bundled_content_with_lock(
+            &Game::game_dir(),
+            &horizon_client::logging::private_home().join(".horizon-cache/create-content"),
+            horizon_client::native_data!''')
+game = work / "source/crates/horizon-client/src/game.rs"
+edit(game, '''let chosen = create
+                .and_then(|o| o.mods.as_ref())
+                .filter(|chosen| **chosen != running);''', '''let default_mods: std::collections::BTreeSet<String> =
+                horizon_mods::find(&Self::game_dir().join(horizon_client::mod_list::DIR))
+                    .iter()
+                    .filter_map(|path| horizon_mods::Package::read(path).ok())
+                    .filter(|package| package.manifest.capabilities.contains(&horizon_mods::Capability::Registries))
+                    .map(|package| package.manifest.id)
+                    .filter(|id| self.settings.mods.enabled.contains(id))
+                    .collect();
+            let chosen = create
+                .and_then(|o| o.mods.as_ref())
+                .or(Some(&default_mods))
+                .filter(|chosen| **chosen != running);
+            log::info!("ShulkDS Create: new world {folder}; enabled registry mods {default_mods:?}; running {running:?}; requested {chosen:?}");''')
+# Pin the requested set across a restart, including a deferred creation.
+edit(game, 'options: create.cloned().unwrap_or_default(),', '''options: {
+                            let mut options = create.cloned().unwrap_or_default();
+                            options.mods = Some(chosen.clone());
+                            options
+                        },''')
+PY
 python3 "$source/packaging/android/native_mod_adapt.py" "$work/source" "$work/mods"
 python3 - "$work" "$out" <<'PY'
 import json, pathlib, sys, tomllib
