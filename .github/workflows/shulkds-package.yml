@@ -1,0 +1,67 @@
+name: ShulkDS native import package
+on:
+  push:
+    branches: [shulkds-packaging]
+    paths:
+      - '.github/workflows/shulkds-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check upstream distribution contracts
+        run: python3 tools/check_distribution.py
+      - name: Package native source for Android import
+        run: python3 tools/package_starling.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: create-shulkds-native-import
+          path: dist/shulkds/*
+          if-no-files-found: error
+  cleanup:
+    # One-time cleanup explicitly requested by the repository owner.
+    # Keep tags, commits, and build artifacts; delete only the listed obsolete releases.
+    if: github.event_name == 'push' && github.repository == 'Deluxe0111/create-horizon'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify Build 8 and remove superseded releases
+        shell: bash
+        run: |
+          keep=shulkds-create-test-6b1beb8c
+          gh release view "$keep" --json tagName,assets | jq -e --arg keep "$keep" '
+            .tagName == $keep and
+            ([.assets[].name] | index("shulkds-dev-1.0.5-arm64-v8a.apk") != null and index("create-0.5.0-content.starling") != null)
+          '
+          for tag in \
+            shulkds-import-d24211b7 \
+            shulkds-import-b3ab8549 \
+            shulkds-import-b214bef1 \
+            shulkds-import-a03d20ae \
+            shulkds-import-8081d58e \
+            shulkds-import-6b1beb8c \
+            shulkds-import-386a63ed \
+            shulkds-import-140a647e \
+            shulkds-import-03eeb0c6 \
+            shulkds-import-e2640595 \
+            shulkds-create-test-386a63ed
+          do
+            test "$tag" != "$keep"
+            if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+              gh release delete "$tag" --yes
+            fi
+          done
+          gh release list --limit 100

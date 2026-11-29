@@ -1,0 +1,84 @@
+name: ShulkDS independent Android build
+on:
+  push:
+    branches: [shulkds-packaging]
+    paths:
+      - '.github/workflows/shulkds-android.yml'
+      - 'tools/build_shulkds.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SHULKDS_REV: '42144046b2ea45e9e0f4b9d11e0adc97f472024a'
+      CREATE_REV: '16c5d454b1b9860da01b78474ea5206f0664d384'
+      MIXINS_REV: '5a64af938ec86b00d53d16a408aabc0038fb3e57'
+      RUSTUP_TOOLCHAIN: '1.99.1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: NaiSenshin/ShulkDS
+          ref: ${{ env.SHULKDS_REV }}
+          path: shulkds-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CREATE_REV }}
+          path: create-baseline
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Delete228/horizon-mixins
+          ref: ${{ env.MIXINS_REV }}
+          path: mixins-tool
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up Rust and Android tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$manager"
+          "$manager" --version
+          (set +o pipefail; yes | "$manager" --sdk_root="$sdk" --licenses >/dev/null)
+          "$manager" --sdk_root="$sdk" 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          test -f "$sdk/platforms/android-36/android.jar"
+          test -d "$sdk/build-tools/35.0.0"
+          test -d "$sdk/ndk/28.2.13676358"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Build and stage native Create against ShulkDS
+        shell: bash
+        run: |
+          mkdir -p out
+          bash tools/build_shulkds.sh 2>&1 | tee out/build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shulkds-create-build-results
+          path: out/
+          if-no-files-found: warn
+      - name: Publish successful experimental APK
+        if: success() && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="shulkds-create-test-${GITHUB_SHA:0:8}"
+          gh release create "$tag" out/*.apk out/*.starling out/SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "ShulkDS + Create 0.5.0 test APK" --notes "Experimental separate Dev app, not an update to official ShulkDS. Native compile passed, device gameplay not verified. Uses an older Create baseline for compatibility; test a new world. Import the supplied content archive if Create is not listed."
